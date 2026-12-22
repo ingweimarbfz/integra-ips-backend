@@ -1,3 +1,4 @@
+const pl = (n, singular, plural) => `${n} ${Math.abs(Number(n)) === 1 ? singular : plural}` // cantidad en singular o plural
 // =====================================================================
 // Académico ETDH (IIPS-019 · fase 1)
 // Institución de Educación para el Trabajo y el Desarrollo Humano (Decreto 1075 de 2015).
@@ -633,7 +634,7 @@ module.exports = (app, deps) => {
       buyer: kind === 'convenio'
         ? { name: agreement?.name || e.agreementName, docType: 'NIT', docNumber: agreement?.nit, phone: agreement?.phone, email: agreement?.email, contact: agreement?.contact_name }
         : { name: studentName, docType: st.doc_type, docNumber: st.doc_number, phone: st.phone, email: st.email, address: [st.address, st.municipality].filter(Boolean).join(', ') },
-      payment: kind === 'convenio' ? { mode: 'Crédito (convenio)', plan: [] } : { mode: e.installments > 1 ? `Crédito · ${e.installments} cuotas` : 'Contado', plan: e.account.plan.map((q) => ({ number: q.number, dueDate: q.dueDate, amount: q.amount })) },
+      payment: kind === 'convenio' ? { mode: 'Crédito (convenio)', plan: [] } : { mode: e.installments > 1 ? `Crédito · ${pl(e.installments, 'cuota', 'cuotas')}` : 'Contado', plan: e.account.plan.map((q) => ({ number: q.number, dueDate: q.dueDate, amount: q.amount })) },
       enrollmentId: e.id, student: { name: studentName, docType: st.doc_type, docNumber: st.doc_number }
     })
   }))
@@ -755,7 +756,7 @@ module.exports = (app, deps) => {
   }))
   app.delete('/academico/descuentos/:id', auth(ADMIN), hx(async (req, res) => {
     const { count } = await supabase.from('edu_enrollments').select('id', { count: 'exact', head: true }).eq('discount_id', Number(req.params.id))
-    if (count) return fail(res, `El descuento se aplicó en ${count} matrícula(s). Desactívalo en lugar de eliminarlo.`, 409)
+    if (count) return fail(res, `El descuento se aplicó en ${pl(count, 'matrícula', 'matrículas')}. Desactívalo en lugar de eliminarlo.`, 409)
     await must(supabase.from('edu_discounts').delete().eq('id', Number(req.params.id))); res.send({ ok: true })
   }))
 
@@ -857,7 +858,7 @@ module.exports = (app, deps) => {
     const name = `${st.first_name} ${st.last_name}`.trim()
     const plan = e.account.plan.map((q) => `Cuota ${q.number}: ${fmtCop(q.amount)}, con vencimiento el ${fmtDate(q.dueDate)}.`)
     const sections = [
-      { title: 'Objeto', paragraphs: [`LA INSTITUCIÓN se compromete a impartir a EL ESTUDIANTE el programa ${programRow.name}${programRow.registration_number ? `, con registro ${programRow.registration_number} ante la Secretaría de Educación` : ''}, con una intensidad de ${hours.toLocaleString('es-CO')} horas${e.period ? `, en el ${e.period.name.toLowerCase()} que aquí se matricula` : ''}${e.group ? `, en el grupo ${e.group.code}` : ''}. Al cumplir los requisitos académicos y administrativos, EL ESTUDIANTE recibirá el ${CERT_TYPES[programRow.cert_type].toLowerCase()}, que no equivale a un título de educación superior.`] },
+      { title: 'Objeto', paragraphs: [`LA INSTITUCIÓN se compromete a impartir a EL ESTUDIANTE el programa ${programRow.name}${programRow.registration_number ? `, con registro ${programRow.registration_number} ante la Secretaría de Educación` : ''}, con una intensidad de ${pl(hours.toLocaleString('es-CO'), 'hora', 'horas')}${e.period ? `, en el ${e.period.name.toLowerCase()} que aquí se matricula` : ''}${e.group ? `, en el grupo ${e.group.code}` : ''}. Al cumplir los requisitos académicos y administrativos, EL ESTUDIANTE recibirá el ${CERT_TYPES[programRow.cert_type].toLowerCase()}, que no equivale a un título de educación superior.`] },
       { title: 'Valor y forma de pago', paragraphs: [
         `El valor de la matrícula es de ${fmtCop(e.baseValue)}.${e.discountValue > 0 ? ` Se concede un descuento de ${fmtCop(e.discountValue)}${e.discountReason ? ` (${e.discountReason})` : ''}.` : ''}${e.agreementValue > 0 ? ` El convenio ${e.agreementName} aporta ${fmtCop(e.agreementValue)}.` : ''} El valor a cargo de EL ESTUDIANTE es de ${fmtCop(e.totalValue)}, pagadero así:`,
         ...plan,
@@ -1500,7 +1501,7 @@ module.exports = (app, deps) => {
     if (!x.attendance_taken_at) return fail(res, 'Primero toma la asistencia', 400)
     const { count } = await supabase.from('edu_attendance').select('id', { count: 'exact', head: true }).eq('session_id', x.id)
     const roster = await rosterOf(x.group_id)
-    if ((count || 0) < roster.length) { const k = roster.length - (count || 0); return fail(res, `${k === 1 ? 'Falta 1 estudiante' : `Faltan ${k} estudiantes`} por marcar`, 400) }
+    if ((count || 0) < roster.length) { const k = roster.length - (count || 0); return fail(res, `${k === 1 ? 'Falta 1 estudiante' : `Faltan ${pl(k, 'estudiante', 'estudiantes')}`} por marcar`, 400) }
     const url = await signatureFor(req, req.body?.signature, `acta-docente-${x.id}`)
     const now = new Date().toISOString()
     await must(supabase.from('edu_sessions').update({ teacher_signed_at: now, teacher_signed_by: req.user.id, teacher_signature_url: url, status: 'realizada', updated_at: now }).eq('id', x.id))
@@ -1689,7 +1690,7 @@ module.exports = (app, deps) => {
     const m = await loadMaterial(req, req.params.id)
     await loadClassGroup(req, m.group_id)
     const subs = await must(supabase.from('edu_submissions').select('id, file_path').eq('material_id', m.id))
-    if (subs.length) return fail(res, `El taller ya tiene ${subs.length} entrega(s). Despublícalo en lugar de eliminarlo.`, 409)
+    if (subs.length) return fail(res, `El taller ya tiene ${pl(subs.length, 'entrega', 'entregas')}. Despublícalo en lugar de eliminarlo.`, 409)
     await must(supabase.from('edu_materials').delete().eq('id', m.id))
     await removeFile(m.file_path)
     res.send({ ok: true })
@@ -2035,7 +2036,7 @@ module.exports = (app, deps) => {
       return res.send(await reportBase('Estudiantes matriculados', [programId && rows[0]?.program?.name, clean(req.query.periodo) && `Periodo ${req.query.periodo}`].filter(Boolean).join(' · '),
         ['Documento', 'Estudiante', 'Programa', 'Grupo', 'Periodo', 'Fecha', 'Estado', 'Valor'],
         rows.map((e) => [`${e.student?.docType} ${e.student?.docNumber}`, e.student?.fullName, e.program?.name, e.group?.code || '—', [e.period?.name, e.academicPeriod].filter(Boolean).join(' · ') || '—', e.enrolledAt, e.statusLabel, Math.round(e.totalValue).toLocaleString('es-CO')]),
-        [`${rows.length} estudiantes`, `Valor total ${Math.round(rows.reduce((a, e) => a + e.totalValue, 0)).toLocaleString('es-CO')}`]))
+        [`${pl(rows.length, 'estudiante', 'estudiantes')}`, `Valor total ${Math.round(rows.reduce((a, e) => a + e.totalValue, 0)).toLocaleString('es-CO')}`]))
     }
     if (tipo === 'asistencia') {
       if (!groupId) return fail(res, 'Elige el grupo', 400)
@@ -2044,7 +2045,7 @@ module.exports = (app, deps) => {
       return res.send(await reportBase(`Consolidado de asistencia · ${g.code}`, `${g.program?.name} · ${st.sessions} clases con asistencia · mínimo ${cfg.minAttendancePct} %`,
         ['Documento', 'Estudiante', 'Clases', 'Asistió', 'Excusas', 'Ausencias', '%', 'Estado'],
         roster.map((s) => { const v = st.byStudent[s.id] || {}; return [`${s.doc_type} ${s.doc_number}`, `${s.first_name} ${s.last_name}`, v.total || 0, v.attended || 0, v.excusa || 0, v.ausente || 0, pct(v.pct), v.pct == null ? 'Sin datos' : v.pct >= cfg.minAttendancePct ? 'Cumple' : 'En riesgo'] }),
-        [`${roster.length} estudiantes`]))
+        [`${pl(roster.length, 'estudiante', 'estudiantes')}`]))
     }
     if (tipo === 'notas') {
       if (!groupId) return fail(res, 'Elige el grupo', 400)
@@ -2055,7 +2056,7 @@ module.exports = (app, deps) => {
       return res.send(await reportBase(`Consolidado de notas · ${g.code}`, `${g.program?.name} · aprueba con ${String(cfg.passingScore).replace('.', ',')}`,
         ['Estudiante', ...subjects.map(([, n]) => n), 'Promedio'],
         roster.map((s) => { const finals = subjects.map(([sid]) => finalOf(items.filter((i) => i.subject_id === sid), grades, s.id, cfg.passingScore).score); const vals = finals.filter((v) => v != null); return [`${s.first_name} ${s.last_name}`, ...finals.map((v) => (v == null ? '—' : String(v).replace('.', ','))), vals.length ? String(Math.round((vals.reduce((a, v) => a + v, 0) / vals.length) * 10) / 10).replace('.', ',') : '—'] }),
-        [`${roster.length} estudiantes · ${subjects.length} asignaturas`]))
+        [`${pl(roster.length, 'estudiante', 'estudiantes')} · ${subjects.length} asignaturas`]))
     }
     if (tipo === 'cartera') {
       const rows = (await must(supabase.from('edu_enrollments').select(ENROLL_SELECT).in('status', ['preinscrito', 'matriculado', 'aplazado', 'finalizado', 'retirado']).limit(5000))).filter((e) => !site || Number(e.student?.site_id) === Number(site)).map(enrollDTO).filter((e) => e.account.balance > 0 && (!programId || e.programId === programId))
@@ -2074,7 +2075,7 @@ module.exports = (app, deps) => {
         byTeacher[k].classes++; byTeacher[k].minutes += mins; byTeacher[k].groups.add(x.group?.code)
       }
       const list = Object.values(byTeacher).sort((a, b) => b.minutes - a.minutes)
-      return res.send(await reportBase('Horas dictadas por docente', `Del ${from} al ${to} · clases realizadas`, ['Docente', 'Grupos', 'Clases', 'Horas'], list.map((t) => [t.name, [...t.groups].join(', '), t.classes, String(Math.round(t.minutes / 6) / 10).replace('.', ',')]), [`${list.reduce((a, t) => a + t.classes, 0)} clases · ${String(Math.round(list.reduce((a, t) => a + t.minutes, 0) / 6) / 10).replace('.', ',')} horas`]))
+      return res.send(await reportBase('Horas dictadas por docente', `Del ${from} al ${to} · clases realizadas`, ['Docente', 'Grupos', 'Clases', 'Horas'], list.map((t) => [t.name, [...t.groups].join(', '), t.classes, String(Math.round(t.minutes / 6) / 10).replace('.', ',')]), [`${list.reduce((a, t) => a + t.classes, 0)} clases · ${pl(String(Math.round(list.reduce((a, t) => a + t.minutes, 0) / 6) / 10).replace('.', ','), 'hora', 'horas')}`]))
     }
     if (tipo === 'siet') {
       // Base para el reporte de matrícula al SIET (MEN): una fila por estudiante y programa. Revisar contra la plantilla vigente del SIET.
@@ -2086,7 +2087,7 @@ module.exports = (app, deps) => {
       return res.send(await reportBase('Reporte de matrícula para el SIET', periodo ? `Periodo ${periodo}` : 'Todos los periodos',
         ['Tipo documento', 'Número documento', 'Primer nombre y segundo nombre', 'Apellidos', 'Sexo', 'Fecha nacimiento', 'Municipio', 'Nivel educativo', 'Código programa', 'Programa', 'Registro del programa', 'Modalidad', 'Jornada', 'Sede', 'Periodo', 'Fecha matrícula', 'Estado', 'Certificado', 'Fecha certificado'],
         rows.map((e) => { const c = certs.find((x) => x.student_id === e.student_id && x.program_id === e.program_id); return [e.student?.doc_type, e.student?.doc_number, e.student?.first_name, e.student?.last_name, e.student?.gender || '', e.student?.birth_date || '', e.student?.municipality || '', e.student?.education_level || '', e.program?.code, e.program?.name, e.program?.registration_number || '', e.program?.modality, e.group ? SHIFTS[e.group.shift] : '', e.group?.site?.name || '', e.academic_period || '', e.enrolled_at, ENROLL_STATUS[e.status], c ? `CERT-${String(c.number).padStart(6, '0')}` : '', c?.issued_at || ''] }),
-        [`${rows.length} registros`]))
+        [`${pl(rows.length, 'registro', 'registros')}`]))
     }
     fail(res, 'Reporte no disponible', 404)
   }))

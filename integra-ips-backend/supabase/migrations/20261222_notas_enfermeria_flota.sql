@@ -44,4 +44,6 @@ create index if not exists nursing_notes_event_idx on public.nursing_notes (even
 create index if not exists nursing_notes_doc_idx on public.nursing_notes ((patient->>'docNumber'));
 alter table public.nursing_notes enable row level security;
 alter table public.vehicle_trips add column if not exists area_project text;
+-- Personal del evento autorizado para la atención (insumos y notas de enfermería).
+alter table public.gso_event_personnel add column if not exists can_care boolean not null default false;
 notify pgrst, 'reload schema';

@@ -38,7 +38,7 @@ module.exports = (app, deps) => {
   const load = async (req, id) => {
     const { data, error } = await supabase.from('nursing_notes').select(SELECT).eq('id', Number(id)).maybeSingle()
     if (error) throw error
-    if (!data || (data.site_id && !canAccessSite(req, data.site_id))) throw httpError(404, 'Nota de enfermería no encontrada')
+    if (!data || (data.site_id && !canAccessSite(req, data.site_id) && data.author_id !== req.user.id)) throw httpError(404, 'Nota de enfermería no encontrada')
     return data
   }
   const nextCode = async () => {
@@ -85,6 +85,20 @@ module.exports = (app, deps) => {
     }
   }
 
+  // IIPS-040 · Quién hace notas: en el traslado, el conductor y la tripulación (auxiliar, médico); en el evento,
+  // el coordinador y el personal que el coordinador o el administrador autorizó para la atención.
+  const canWrite = async (user, kind, id) => {
+    if (user.role === 'administrador') return true
+    if (kind === 'traslado') {
+      const { data: t } = await supabase.from('vehicle_trips').select('driver_id, vehicle_trip_crew(user_id)').eq('id', id).maybeSingle()
+      return Boolean(t && (t.driver_id === user.id || (t.vehicle_trip_crew || []).some((c) => c.user_id === user.id)))
+    }
+    const { data: ev } = await supabase.from('gso_events').select('coordinator:volunteers!gso_events_coordinator_id_fkey(document), gso_event_personnel(user_id, can_care, volunteers(document))').eq('id', id).maybeSingle()
+    if (!ev) return false
+    if (ev.coordinator?.document && ev.coordinator.document === user.identification) return true
+    return (ev.gso_event_personnel || []).some((p) => p.can_care && ((p.user_id && p.user_id === user.id) || (p.volunteers?.document && p.volunteers.document === user.identification)))
+  }
+  app.get('/notas-enfermeria-permiso', auth(ROLES), hx(async (req, res) => res.send({ canCreate: await canWrite(req.user, req.query.tipo === 'traslado' ? 'traslado' : 'evento', Number(req.query.id)) })))
   app.get('/notas-enfermeria', auth(ROLES), hx(async (req, res) => {
     let q = supabase.from('nursing_notes').select(SELECT).order('attended_at', { ascending: false }).limit(200)
     if (Number(req.query.traslado)) q = q.eq('trip_id', Number(req.query.traslado))
@@ -92,7 +106,7 @@ module.exports = (app, deps) => {
     if (clean(req.query.documento)) q = q.eq('patient->>docNumber', clean(req.query.documento).replace(/\s+/g, ''))
     const { data, error } = await q
     if (error) throw error
-    res.send(data.filter((n) => !n.site_id || canAccessSite(req, n.site_id)).map(dto))
+    res.send(data.filter((n) => !n.site_id || canAccessSite(req, n.site_id) || n.author_id === req.user.id || req.query.traslado || req.query.evento).map(dto))
   }))
   // Datos para empezar una nota: paciente del traslado, lugar e insumos ya registrados.
   app.get('/notas-enfermeria/nueva', auth(ROLES), hx(async (req, res) => {
@@ -103,10 +117,13 @@ module.exports = (app, deps) => {
       const { data: t } = await supabase.from('vehicle_trips').select('id, code, started_at, vehicles(site_id), vehicle_transfers(*)').eq('id', id).maybeSingle()
       if (!t) return fail(res, 'Traslado no encontrado', 404)
       const x = Array.isArray(t.vehicle_transfers) ? t.vehicle_transfers[0] : t.vehicle_transfers
-      const parts = String(x?.patient_name || '').trim().split(/\s+/)
+      // Nombre completo del traslado: con 3 palabras o menos, la primera es el nombre (Jeniffer Diaz Lopez);
+      // con 4 o más, las dos primeras (María José Pérez Gómez).
+      const parts = String(x?.patient_name || '').trim().split(/\s+/).filter(Boolean)
+      const nNames = parts.length >= 4 ? 2 : 1
       return res.send({
         kind, attendedAt: t.started_at, place: x?.origin || '', receivingEntity: x?.destination || '', receivedBy: x?.receiving_professional || '', disposition: 'traslado_ips',
-        patient: x ? { docType: x.document_type, docNumber: x.document, names: parts.slice(0, Math.ceil(parts.length / 2)).join(' '), surnames: parts.slice(Math.ceil(parts.length / 2)).join(' '), age: x.age_years, sex: x.sex, eps: x.eps, regimen: x.regime, phone: x.phone, contactName: x.companion_name, contactPhone: x.companion_phone } : {},
+        patient: x ? { docType: x.document_type, docNumber: x.document, names: parts.slice(0, nNames).join(' '), surnames: parts.slice(nNames).join(' '), age: x.age_years, sex: x.sex, eps: x.eps, regimen: x.regime, phone: x.phone, contactName: x.companion_name, contactPhone: x.companion_phone } : {},
         reason: x?.diagnosis || '', diagnoses: x?.diagnosis ? [{ code: '', description: x.diagnosis }] : [], supplies: await sourceSupplies(kind, id)
       })
     }
@@ -128,7 +145,8 @@ module.exports = (app, deps) => {
       if (!ev) return fail(res, 'Evento no encontrado', 404)
       eventId = ev.id; siteId = ev.site_id
     }
-    if (siteId && !canAccessSite(req, siteId)) return fail(res, 'No tienes acceso a esa sede', 403)
+    if (!(await canWrite(req.user, kind, tripId || eventId))) return fail(res, kind === 'traslado' ? 'La nota del traslado la hace el conductor o la tripulación (auxiliar, médico)' : 'La nota la hace el coordinador o el personal autorizado para la atención del evento', 403)
+    if (siteId && !canAccessSite(req, siteId) && req.user.role === 'administrador') return fail(res, 'No tienes acceso a esa sede', 403)
     const row = rowOf(b)
     for (let attempt = 0; attempt < 4; attempt++) {
       const { data, error } = await supabase.from('nursing_notes').insert({ ...row, code: await nextCode(), kind, trip_id: tripId, event_id: eventId, site_id: siteId, author_id: req.user.id, created_by: req.user.id }).select('id').single()

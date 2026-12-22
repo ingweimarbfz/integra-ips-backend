@@ -1,3 +1,4 @@
+const pl = (n, singular, plural) => `${n} ${Math.abs(Number(n)) === 1 ? singular : plural}` // cantidad en singular o plural
 // =====================================================================
 // Gestión documental y correspondencia (IIPS-030) · ventanilla única
 // Recepción radica documentos, paquetes, oficios y notificaciones con consecutivo por área
@@ -215,7 +216,7 @@ module.exports = (app, deps) => {
     const c = await load(req, req.params.id)
     if (!isReception(req.user) && c.recipient_user_id !== req.user.id) return fail(res, 'Sin permiso', 403)
     for (const f of (req.body?.files || []).slice(0, 10)) await uploadFile(c.id, f.data, f.name, f.kind || 'soporte', req.user.id)
-    await log(c.id, req, 'archivo', { note: `${(req.body?.files || []).length} archivo(s)` })
+    await log(c.id, req, 'archivo', { note: `${pl((req.body?.files || []).length, 'archivo', 'archivos')}` })
     res.send({ ok: true })
   }))
   app.post('/correspondencia/:id/nota', auth(ANY), hx(async (req, res) => {
@@ -251,7 +252,7 @@ module.exports = (app, deps) => {
     key: 'correspondencia_mia', route: '/correspondencia/bandeja',
     run: async (req) => (await must(supabase.from('correspondence').select('id, code, subject, status, due_date, priority, kind').eq('recipient_user_id', req.user.id).in('status', OPEN).limit(100))).map((c) => {
       const left = c.due_date ? cal.businessDaysBetween(todayBogota(), c.due_date) : null
-      return { id: `${c.id}:${c.status}`, level: left != null && left < 0 ? 'bad' : c.priority === 'urgente' || (left != null && left <= 3) ? 'warn' : 'info', title: `${c.code} · ${c.subject}`, message: left == null ? `${STATUS[c.status]} · ${KINDS[c.kind] || ''}` : left < 0 ? `Respuesta vencida hace ${-left} día(s) hábil(es)` : `Responder en ${left} día(s) hábil(es)`, link: `/correspondencia/${c.id}`, date: c.due_date }
+      return { id: `${c.id}:${c.status}`, level: left != null && left < 0 ? 'bad' : c.priority === 'urgente' || (left != null && left <= 3) ? 'warn' : 'info', title: `${c.code} · ${c.subject}`, message: left == null ? `${STATUS[c.status]} · ${KINDS[c.kind] || ''}` : left < 0 ? `Respuesta vencida hace ${pl(-left, 'día hábil', 'días hábiles')}` : `Responder en ${pl(left, 'día hábil', 'días hábiles')}`, link: `/correspondencia/${c.id}`, date: c.due_date }
     })
   })
   alerts.register({

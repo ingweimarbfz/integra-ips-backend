@@ -1,3 +1,4 @@
+const pl = (n, singular, plural) => `${n} ${Math.abs(Number(n)) === 1 ? singular : plural}` // cantidad en singular o plural
 // =====================================================================
 // Estándares transversales · Talento Humano
 // Hoja de vida del profesional con sus soportes (PDF), certificados con o sin
@@ -444,7 +445,7 @@ module.exports = (app, deps) => {
       const doc = d.documents.filter((x) => x.requirementTypeId === r.id).sort((a, b) => String(b.issueDate || b.createdAt).localeCompare(String(a.issueDate || a.createdAt)))[0]
       const status = docStatus(doc ? { expires: doc.expires, expiry_date: doc.expiryDate } : null)
       let value = 'cumple'; let observation = ''
-      if (!doc) { value = req ? 'no_cumple' : 'no_aplica'; observation = req ? 'Documento faltante' : 'No aplica para el cargo' } else if (status === 'vencido') { value = 'no_cumple'; observation = `Documento vencido el ${doc.expiryDate.split('-').reverse().join('/')}` } else if (r.max_age_days && doc.issueDate && (toUTC(ref) - toUTC(doc.issueDate)) / 86400000 > r.max_age_days) { value = 'no_cumple'; observation = `Expedido con más de ${r.max_age_days} días antes del ingreso` }
+      if (!doc) { value = req ? 'no_cumple' : 'no_aplica'; observation = req ? 'Documento faltante' : 'No aplica para el cargo' } else if (status === 'vencido') { value = 'no_cumple'; observation = `Documento vencido el ${doc.expiryDate.split('-').reverse().join('/')}` } else if (r.max_age_days && doc.issueDate && (toUTC(ref) - toUTC(doc.issueDate)) / 86400000 > r.max_age_days) { value = 'no_cumple'; observation = `Expedido con más de ${pl(r.max_age_days, 'día', 'días')} antes del ingreso` }
       return { requirementTypeId: r.id, code: r.code, name: r.name, category: r.category, description: r.description, mandatory: Boolean(req?.mandatory), status, value, observation }
     })
     res.send({ items, contract: d.contract, categories: CATEGORIES })
@@ -632,10 +633,10 @@ module.exports = (app, deps) => {
       if (r.compliance.missing) push('requisitos', 'bad', `${r.compliance.missing} requisito${r.compliance.missing === 1 ? '' : 's'} obligatorio${r.compliance.missing === 1 ? '' : 's'} sin soporte`)
       const v = vacationStatus(r, contracts.filter((x) => x.staff_id === r.id), taken.filter((x) => x.staff_id === r.id))
       if (v.applies) {
-        if (v.balance >= 30) push('vac2', 'bad', `Acumula ${Math.floor(v.balance)} días de vacaciones (dos periodos o más)`)
-        else if (v.balance >= 15) push(`vac:${v.periods}`, 'warn', `Tiene ${Math.floor(v.balance)} días de vacaciones pendientes por disfrutar`)
+        if (v.balance >= 30) push('vac2', 'bad', `Acumula ${pl(Math.floor(v.balance), 'día', 'días')} de vacaciones (dos periodos o más)`)
+        else if (v.balance >= 15) push(`vac:${v.periods}`, 'warn', `Tiene ${pl(Math.floor(v.balance), 'día', 'días')} de vacaciones pendientes por disfrutar`)
         else if (v.daysToNextPeriod <= 30) push(`vacprox:${v.nextPeriodDate}`, 'info', `Cumple un año de servicio el ${v.nextPeriodDate.split('-').reverse().join('/')}: le corresponden 15 días hábiles de vacaciones`, v.nextPeriodDate)
-        if (v.upcoming && daysUntil(v.upcoming.startDate) <= 15) push(`vacsal:${v.upcoming.startDate}`, 'info', `Sale a vacaciones el ${v.upcoming.startDate.split('-').reverse().join('/')} (${v.upcoming.businessDays} días hábiles)`, v.upcoming.startDate)
+        if (v.upcoming && daysUntil(v.upcoming.startDate) <= 15) push(`vacsal:${v.upcoming.startDate}`, 'info', `Sale a vacaciones el ${v.upcoming.startDate.split('-').reverse().join('/')} (${pl(v.upcoming.businessDays, 'día', 'días')} hábiles)`, v.upcoming.startDate)
       }
     }
     return out
@@ -700,7 +701,7 @@ module.exports = (app, deps) => {
     const v = vacationStatus(s, contracts, taken)
     if (!v.applies) return fail(res, v.reason, 400)
     const available = Math.floor((v.balance - await pendingDays(s.id)) * 10) / 10
-    if (n > available) return fail(res, `Solo tienes ${Math.max(0, available)} día(s) hábiles disponibles (descontando solicitudes pendientes)`, 400)
+    if (n > available) return fail(res, `Solo tienes ${pl(Math.max(0, available), 'día', 'días')} hábiles disponibles (descontando solicitudes pendientes)`, 400)
     const { end } = vacationEnd(start, n)
     const { data, error } = await supabase.from('th_vacation_requests').insert({ staff_id: s.id, start_date: start, end_date: end, business_days: n, notes: clean(req.body?.notes), requested_by: req.user.id }).select(REQ_SELECT).single()
     if (error) throw error
@@ -744,7 +745,7 @@ module.exports = (app, deps) => {
     const { contracts, taken } = await vacationsFor([r.staff_id])
     const v = vacationStatus(staff, contracts, taken)
     const available = v.applies ? v.balance - await pendingDays(r.staff_id, r.id) : 0
-    if (n > available) return fail(res, `La persona solo tiene ${Math.floor(available * 10) / 10} día(s) disponibles`, 400)
+    if (n > available) return fail(res, `La persona solo tiene ${pl(Math.floor(available * 10) / 10, 'día', 'días')} disponibles`, 400)
     const { end } = vacationEnd(start, n)
     const { data: vac, error } = await supabase.from('th_vacations').insert({ staff_id: r.staff_id, start_date: start, end_date: end, business_days: n, kind: 'disfrute', notes: `Solicitud aprobada${note ? ` · ${note}` : ''}`, created_by: req.user.id }).select('id').single()
     if (error) throw error
@@ -757,7 +758,7 @@ module.exports = (app, deps) => {
       key, module, route, roles: ['administrador', 'empleado'],
       run: async (req) => {
         const { data } = await supabase.from('th_vacation_requests').select(REQ_SELECT).eq('status', 'pendiente').limit(100)
-        return (data || []).filter((r) => (scope === 'ips' ? !r.staff?.dependency_id : Boolean(r.staff?.dependency_id))).map((r) => ({ id: r.id, level: 'warn', title: `${r.staff.first_name} ${r.staff.last_name}`, message: `Solicita ${Number(r.business_days)} día(s) de vacaciones desde el ${r.start_date.split('-').reverse().join('/')}`, date: r.start_date }))
+        return (data || []).filter((r) => (scope === 'ips' ? !r.staff?.dependency_id : Boolean(r.staff?.dependency_id))).map((r) => ({ id: r.id, level: 'warn', title: `${r.staff.first_name} ${r.staff.last_name}`, message: `Solicita ${pl(Number(r.business_days), 'día', 'días')} de vacaciones desde el ${r.start_date.split('-').reverse().join('/')}`, date: r.start_date }))
       }
     })
   }
@@ -768,7 +769,7 @@ module.exports = (app, deps) => {
       if (!s) return []
       const since = new Date(Date.now() - 7 * 86400000).toISOString()
       const { data } = await supabase.from('th_vacation_requests').select('id, status, start_date, business_days, response_note').eq('staff_id', s.id).neq('status', 'pendiente').neq('status', 'cancelada').gte('decided_at', since)
-      return (data || []).map((r) => ({ id: `${r.id}:${r.status}`, level: r.status === 'rechazada' ? 'warn' : 'info', title: 'Tu solicitud de vacaciones', message: `${REQ_STATUS[r.status]}: ${Number(r.business_days)} día(s) desde el ${r.start_date.split('-').reverse().join('/')}${r.response_note ? ` · ${r.response_note}` : ''}` }))
+      return (data || []).map((r) => ({ id: `${r.id}:${r.status}`, level: r.status === 'rechazada' ? 'warn' : 'info', title: 'Tu solicitud de vacaciones', message: `${REQ_STATUS[r.status]}: ${pl(Number(r.business_days), 'día', 'días')} desde el ${r.start_date.split('-').reverse().join('/')}${r.response_note ? ` · ${r.response_note}` : ''}` }))
     }
   })
 

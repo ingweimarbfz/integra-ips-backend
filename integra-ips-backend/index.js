@@ -1,3 +1,4 @@
+const pl = (n, singular, plural) => `${n} ${Math.abs(Number(n)) === 1 ? singular : plural}` // cantidad en singular o plural
 require('dotenv').config()
 const V = require('./validate')
 const express = require('express')
@@ -234,6 +235,7 @@ const auth = (roles = ALL) => async (req, res, next) => {
     fail(res, e)
   }
 }
+const CREW_PATH_RE = /^\/vehiculos-reportes\/\d+(\/(dotacion|insumos)(\/\d+)?)?$/
 const authorize = async (req, res, next, roles, user) => {
   try {
     // Permisos: rol del endpoint + módulos del usuario.
@@ -245,7 +247,10 @@ const authorize = async (req, res, next, roles, user) => {
       const st = await legal.current()
       if (st.pending) return fail(res, 'El servicio está pendiente de activación: el administrador debe firmar el contrato y el acuerdo de tratamiento de datos.', 423)
     }
-    if (user.role !== 'administrador' && mods) {
+    // IIPS-040 · La tripulación (auxiliar de traslado, médico) entra a su reporte de traslado sin el módulo de flota;
+    // el endpoint verifica que la persona sea de la tripulación.
+    const crewPath = CREW_PATH_RE.test(req.path) && roles.includes(user.role)
+    if (user.role !== 'administrador' && mods && !crewPath) {
       const own = userModules(user)
       const has = mods.some((m) => own.includes(m))
       if (!has) return fail(res, 'No tienes habilitado este módulo. Pídele acceso al administrador.', 403)
@@ -609,7 +614,7 @@ app.put('/servicios-ips/:id/sedes/:siteId', auth(ADMIN), h(async (req, res) => {
 app.delete('/servicios-ips/:id', auth(ADMIN), h(async (req, res) => {
   const id = Number(req.params.id)
   const { count } = await supabase.from('equipment').select('id', { count: 'exact', head: true }).eq('service_id', id)
-  if (count) return fail(res, `El servicio tiene ${count} equipo(s) asociados. Desactívalo en lugar de eliminarlo.`, 409)
+  if (count) return fail(res, `El servicio tiene ${pl(count, 'equipo', 'equipos')} asociados. Desactívalo en lugar de eliminarlo.`, 409)
   const { error } = await supabase.from('ips_services').delete().eq('id', id)
   if (error) throw error
   await syncHasIps()
@@ -655,7 +660,7 @@ app.put('/descuentos/:id', auth(ADMIN), h(async (req, res) => {
 app.delete('/descuentos/:id', auth(ADMIN), h(async (req, res) => {
   const id = Number(req.params.id)
   const { count } = await supabase.from('cytology_samples').select('id', { count: 'exact', head: true }).eq('discount_id', id)
-  if (count) return fail(res, `El descuento se aplicó en ${count} registro(s). Desactívalo en lugar de eliminarlo.`, 409)
+  if (count) return fail(res, `El descuento se aplicó en ${pl(count, 'registro', 'registros')}. Desactívalo en lugar de eliminarlo.`, 409)
   const { error } = await supabase.from('discounts').delete().eq('id', id)
   if (error) throw error
   res.send({ message: 'Descuento eliminado' })

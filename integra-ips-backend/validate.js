@@ -1,3 +1,4 @@
+const pl = (n, singular, plural) => `${n} ${Math.abs(Number(n)) === 1 ? singular : plural}` // cantidad en singular o plural
 // Validaciones comunes de datos (las mismas reglas que usa el frontend en src/utils/validate.js).
 // Teléfonos: en Colombia celulares (3xx) y fijos (60x) tienen 10 dígitos.
 const digits = (v) => String(v ?? '').replace(/\D/g, '')
@@ -37,8 +38,8 @@ const manualTime = (value, { after, label = 'La fecha y hora', allowFutureDays =
   const d = new Date(withZone)
   if (Number.isNaN(d.getTime())) return { error: `${label} no es válida` }
   const now = Date.now()
-  if (d.getTime() > now + 5 * 60000 + allowFutureDays * 86400000) return { error: allowFutureDays ? `${label} no puede ser de más de ${allowFutureDays} días adelante` : `${label} no puede ser futura` }
-  if (d.getTime() < now - MANUAL_MAX_DAYS * 86400000) return { error: `${label} no puede ser de hace más de ${MANUAL_MAX_DAYS} días` }
+  if (d.getTime() > now + 5 * 60000 + allowFutureDays * 86400000) return { error: allowFutureDays ? `${label} no puede ser de más de ${pl(allowFutureDays, 'día', 'días')} adelante` : `${label} no puede ser futura` }
+  if (d.getTime() < now - MANUAL_MAX_DAYS * 86400000) return { error: `${label} no puede ser de hace más de ${pl(MANUAL_MAX_DAYS, 'día', 'días')}` }
   if (after && d.getTime() < new Date(after).getTime()) return { error: `${label} no puede ser anterior al inicio` }
   return { iso: d.toISOString(), manual: true }
 }
