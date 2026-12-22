@@ -12,6 +12,7 @@ module.exports = (app, deps) => {
 
   const FLEET_VIEW = ['administrador', 'empleado', 'conductor'] // ven la flota
   const TRIP_ROLES = ['administrador', 'conductor'] // reportes diarios
+  const TRIP_CREW = ['administrador', 'conductor', 'empleado', 'voluntario'] // IIPS-040 · ver el reporte e insumos (la tripulación)
   const DASH_ROLES = ['administrador', 'empleado', 'conductor']
   const TYPES = ['Ambulancia TAB', 'Ambulancia TAM', 'Camioneta', 'Automóvil', 'Motocicleta', 'Bus / buseta', 'Camión', 'Otro']
   const PHOTO_SLOTS = { front: 'photo_front', back: 'photo_back', left: 'photo_left', right: 'photo_right' }
@@ -68,7 +69,7 @@ module.exports = (app, deps) => {
     startedAt: t.started_at, endedAt: t.ended_at, recordedAt: t.created_at, kmOut: Number(t.km_out), kmIn: t.km_in == null ? null : Number(t.km_in),
     kmDiff: t.km_diff == null ? null : Number(t.km_diff), tachometerPhoto: t.tachometer_photo,
     fuelValue: t.fuel_value == null ? null : Number(t.fuel_value), fuelGallons: t.fuel_gallons == null ? null : Number(t.fuel_gallons),
-    fuelTicketPhoto: t.fuel_ticket_photo, observation: t.observation,
+    fuelTicketPhoto: t.fuel_ticket_photo, observation: t.observation, areaProject: t.area_project ?? null,
     transfer: transferDTO(Array.isArray(t.vehicle_transfers) ? t.vehicle_transfers[0] : t.vehicle_transfers)
   })
   const transferDTO = (x) => x && ({
@@ -181,11 +182,19 @@ module.exports = (app, deps) => {
 
   app.get('/vehiculos/buscar', auth(FLEET_VIEW), hx(async (req, res) => {
     const v = clean(req.query.movil)?.replace(/^m[oó]vil\s*/i, '')
-    if (!v) return fail(res, 'Ingresa el número de móvil', 400)
+    if (!v) return fail(res, 'Ingresa el número de móvil o la placa', 400)
     // Se busca en todas las sedes: un conductor visitante puede tomar un vehículo de otra sede.
+    // IIPS-040 · Por móvil o por placa (sin importar guiones, espacios ni mayúsculas; también una placa parcial si es única).
     const fleet = await loadFleet(null)
-    const found = fleet.find((x) => x.movil.toLowerCase() === v.toLowerCase() || x.plate.toLowerCase() === v.toLowerCase().replace(/\s+/g, ''))
-    if (!found) return fail(res, `No hay un vehículo con el móvil ${v}`, 404)
+    const norm = (s) => String(s || '').toUpperCase().replace(/[^0-9A-Z]/g, '')
+    const q = norm(v)
+    let found = fleet.find((x) => norm(x.movil) === q || norm(x.plate) === q)
+    if (!found && q.length >= 3) {
+      const partial = fleet.filter((x) => norm(x.plate).includes(q))
+      if (partial.length === 1) found = partial[0]
+      else if (partial.length > 1) return fail(res, `Varias placas coinciden con ${v}: ${partial.slice(0, 6).map((x) => `${x.plate} (móvil ${x.movil})`).join(', ')}. Escribe la placa completa.`, 409)
+    }
+    if (!found) return fail(res, `No hay un vehículo con el móvil o la placa ${v}`, 404)
     if (!['administrador', 'conductor'].includes(req.user.role) && !canAccessSite(req, found.siteId)) return fail(res, `No hay un vehículo con el móvil ${v} en tu sede`, 404)
     res.send({ ...found, visitor: req.user.role !== 'administrador' && found.siteId !== req.user.site_id, blockers: await tripBlockers(found.id) })
   }))
@@ -204,6 +213,33 @@ module.exports = (app, deps) => {
   }))
 
   // Servicios existentes para asociar al reporte: solo los eventos de Socorro que están en curso.
+  // IIPS-040 · Servicios a los que asignaron al conductor y aún no tienen su salida registrada (y sus traslados abiertos).
+  const myServices = async (user) => {
+    // El conductor puede estar en el evento como usuario o como su registro de voluntario (mismo documento).
+    const { data: vols } = user.identification ? await supabase.from('volunteers').select('id').eq('document', String(user.identification)) : { data: [] }
+    const volIds = (vols || []).map((v) => v.id)
+    const who = volIds.length ? `user_id.eq.${user.id},volunteer_id.in.(${volIds.join(',')})` : `user_id.eq.${user.id}`
+    const [{ data: pers }, { data: trips }] = await Promise.all([
+      supabase.from('gso_event_personnel').select('event:gso_events!inner(id, code, name, place, status, started_at, site_id)').or(who).eq('gso_events.status', 'en_curso'),
+      supabase.from('vehicle_trips').select('id, code, event_id, status, activity, started_at, vehicles(movil)').eq('driver_id', user.id).or('status.eq.abierto,event_id.not.is.null').order('started_at', { ascending: false }).limit(50)
+    ])
+    const withTrip = new Set((trips || []).filter((t) => t.event_id).map((t) => t.event_id))
+    const services = (pers || []).map((p) => p.event).filter((e) => e && !withTrip.has(e.id))
+      .map((e) => ({ eventId: e.id, code: e.code, name: e.name, place: e.place, startedAt: e.started_at }))
+    const open = (trips || []).filter((t) => t.status === 'abierto').map((t) => ({ id: t.id, code: t.code, activity: t.activity, movil: t.vehicles?.movil, startedAt: t.started_at }))
+    return { services, open }
+  }
+  app.get('/vehiculos/mis-servicios', auth(TRIP_ROLES), hx(async (req, res) => res.send(await myServices(req.user))))
+  alerts.register({
+    key: 'conductor_servicios', module: 'flota', route: '/socorro/vehiculos/reportes', roles: ['conductor'],
+    run: async (req) => {
+      const { services, open } = await myServices(req.user)
+      return [
+        ...services.map((s) => ({ id: `srv${s.eventId}`, level: 'warn', title: `Tienes asignado el servicio ${s.code}`, message: `${s.name}${s.place ? ` · ${s.place}` : ''}: registra la salida del vehículo`, link: `/socorro/vehiculos/reportes?evento=${s.eventId}`, date: s.startedAt?.slice(0, 10) })),
+        ...open.map((t) => ({ id: `trip${t.id}`, level: 'info', title: `${t.code} · Móvil ${t.movil}`, message: `Actividad abierta: ${t.activity}. Ciérrala con el km de llegada al terminar`, link: `/socorro/vehiculos/reportes/${t.id}`, date: t.startedAt?.slice(0, 10) }))
+      ]
+    }
+  })
   app.get('/vehiculos/actividades', auth(TRIP_ROLES), hx(async (req, res) => {
     // Servicios en curso de la sede del vehículo (?vehiculoSede=) o de la sede del usuario.
     const { data, error } = await applyScope(supabase.from('gso_events').select('id, code, name, place, status, started_at'), Number(req.query.vehiculoSede) || scopeSite(req))
@@ -419,7 +455,9 @@ module.exports = (app, deps) => {
     if (!data) throw httpError(404, 'Reporte no encontrado')
     return data
   }
-  const canSeeTrip = (t, user) => user.role === 'administrador' || t.driver_id === user.id
+  // IIPS-040 · También la tripulación (auxiliar de traslado, médico) ve el reporte y registra insumos y notas.
+  const inCrew = (t, user) => (t.vehicle_trip_crew || []).some((c) => c.user?.id === user.id)
+  const canSeeTrip = (t, user) => user.role === 'administrador' || t.driver_id === user.id || inCrew(t, user)
 
   app.get('/vehiculos-reportes', auth(TRIP_ROLES), hx(async (req, res) => {
     const desde = clean(req.query.desde); const hasta = clean(req.query.hasta)
@@ -437,7 +475,7 @@ module.exports = (app, deps) => {
     res.send(data.map(tripDTO))
   }))
 
-  app.get('/vehiculos-reportes/:id', auth(TRIP_ROLES), hx(async (req, res) => {
+  app.get('/vehiculos-reportes/:id', auth(TRIP_CREW), hx(async (req, res) => {
     const t = await loadTrip(req.params.id)
     if (!canSeeTrip(t, req.user)) return fail(res, 'No tienes acceso a este reporte', 403)
     res.send(tripDTO(t))
@@ -522,7 +560,7 @@ module.exports = (app, deps) => {
     const start = V.manualTime(b.startedAt, { label: 'La fecha y hora de salida' })
     if (start.error) return fail(res, start.error, 400)
     const { data, error } = await supabase.from('vehicle_trips').insert({
-      vehicle_id: v.id, driver_id: driverId, event_id: eventId, activity, km_out: Number(v.current_km), observation: clean(b.observation), created_by: req.user.id, site_id: v.site_id,
+      vehicle_id: v.id, driver_id: driverId, event_id: eventId, activity, km_out: Number(v.current_km), observation: clean(b.observation), area_project: clean(b.areaProject)?.slice(0, 120) ?? null, created_by: req.user.id, site_id: v.site_id,
       started_at: start.iso
     }).select('id').single()
     if (error) {
@@ -598,6 +636,13 @@ module.exports = (app, deps) => {
     else deps.notify?.('vehicular', deps.notifyMsg().viaje(closedTrip, 'cerrada'), t.site_id)
   }))
 
+  // IIPS-040 · Área o proyecto de una salida ya registrada (conductor del reporte o administrador).
+  app.put('/vehiculos-reportes/:id/area', auth(TRIP_ROLES), hx(async (req, res) => {
+    const t = await loadTrip(req.params.id)
+    if (req.user.role !== 'administrador' && t.driver_id !== req.user.id) return fail(res, 'Solo el conductor del reporte o el administrador cambia el área o proyecto', 403)
+    await supabase.from('vehicle_trips').update({ area_project: clean(req.body?.areaProject)?.slice(0, 120) ?? null, updated_at: new Date().toISOString() }).eq('id', t.id)
+    res.send(tripDTO(await loadTrip(t.id)))
+  }))
   app.put('/vehiculos-reportes/:id', auth(TRIP_ROLES), hx(async (req, res) => {
     const t = await loadTrip(req.params.id)
     if (!canSeeTrip(t, req.user)) return fail(res, 'No tienes acceso a este reporte', 403)
@@ -785,19 +830,25 @@ module.exports = (app, deps) => {
   // El conductor (o el administrador) registra lo que se gastó en la actividad o el traslado; se descuenta de la
   // dotación de esa móvil (bodega tipo ambulancia), así se sabe qué vehículo gasta qué insumos.
   const supplyWindowOk = (t) => t.status === 'abierto' || (t.ended_at && Date.now() - new Date(t.ended_at).getTime() < 48 * 3600000)
-  const canEditSupplies = (req, t) => req.user.role === 'administrador' || t.driver_id === req.user.id
+  const canEditSupplies = (req, t) => req.user.role === 'administrador' || t.driver_id === req.user.id || (t.vehicle_trip_crew || []).some((c) => c.user?.id === req.user.id)
   const ambulanceStock = async (vehicleId) => {
     const { data: w } = await supabase.from('warehouses').select('id, name').eq('vehicle_id', vehicleId).eq('active', true).maybeSingle()
     if (!w) return { warehouse: null, lines: [] }
-    const { data, error } = await supabase.from('inventory_items').select('id, code, name, unit, lot, expiry_date, stock, category').eq('warehouse_id', w.id).gt('stock', 0).order('name')
+    const [{ data, error }, { data: cont }] = await Promise.all([
+      supabase.from('inventory_items').select('id, product_id, code, name, unit, lot, expiry_date, stock, category').eq('warehouse_id', w.id).gt('stock', 0).order('name'),
+      supabase.from('kit_contents').select('product_id, compartment').eq('warehouse_id', w.id)
+    ])
     if (error) throw error
-    return { warehouse: { id: w.id, name: w.name }, lines: data.map((l) => ({ id: l.id, code: l.code, name: l.name, unit: l.unit, lot: l.lot, expiryDate: l.expiry_date, stock: Number(l.stock), category: l.category, expired: Boolean(l.expiry_date && l.expiry_date < todayBogota()) })) }
+    // IIPS-040 · Cada insumo con el compartimiento de la ambulancia donde va (según su dotación).
+    const compOf = (pid) => (cont || []).find((c) => c.product_id === pid)?.compartment || 'Fuera de la dotación'
+    return { warehouse: { id: w.id, name: w.name }, lines: data.map((l) => ({ id: l.id, code: l.code, name: l.name, unit: l.unit, lot: l.lot, expiryDate: l.expiry_date, stock: Number(l.stock), category: l.category, compartment: compOf(l.product_id), expired: Boolean(l.expiry_date && l.expiry_date < todayBogota()) })) }
   }
-  app.get('/vehiculos-reportes/:id/dotacion', auth(TRIP_ROLES), hx(async (req, res) => {
+  app.get('/vehiculos-reportes/:id/dotacion', auth(TRIP_CREW), hx(async (req, res) => {
     const t = await loadTrip(req.params.id)
+    if (!canSeeTrip(t, req.user)) return fail(res, 'No tienes acceso a este reporte', 403)
     res.send({ ...(await ambulanceStock(t.vehicle_id)), canEdit: canEditSupplies(req, t) && supplyWindowOk(t) })
   }))
-  app.post('/vehiculos-reportes/:id/insumos', auth(TRIP_ROLES), hx(async (req, res) => {
+  app.post('/vehiculos-reportes/:id/insumos', auth(TRIP_CREW), hx(async (req, res) => {
     const t = await loadTrip(req.params.id)
     if (!canEditSupplies(req, t)) return fail(res, 'Solo el conductor del reporte o el administrador registra los insumos', 403)
     if (!supplyWindowOk(t)) return fail(res, 'Los insumos se registran durante la actividad o hasta 48 horas después de cerrarla', 400)
@@ -818,7 +869,7 @@ module.exports = (app, deps) => {
     if (e2) throw e2
     res.status(201).send(tripDTO(await loadTrip(t.id)))
   }))
-  app.delete('/vehiculos-reportes/:id/insumos/:sid', auth(TRIP_ROLES), hx(async (req, res) => {
+  app.delete('/vehiculos-reportes/:id/insumos/:sid', auth(TRIP_CREW), hx(async (req, res) => {
     const t = await loadTrip(req.params.id)
     if (!canEditSupplies(req, t) || !supplyWindowOk(t)) return fail(res, 'No se puede anular este consumo', 403)
     const row = (t.vehicle_trip_supplies || []).find((x) => x.id === Number(req.params.sid))

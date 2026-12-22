@@ -11,7 +11,7 @@ module.exports = (app, deps) => {
   const { supabase, auth, h, fail, clean, STAFF, scopeSite, canAccessSite, todayBogota, inPlan } = deps
   const httpError = (status, message) => Object.assign(new Error(message), { status })
   const hx = (fn) => h(async (req, res) => { try { await fn(req, res) } catch (e) { if (e.status) return fail(res, e.message, e.status); throw e } })
-  const AREAS = { socorro: 'Servicio de socorro', educacion: 'Actividad de educación', traslado: 'Traslado asistencial' }
+  const AREAS = { socorro: 'Servicio de gestión del riesgo', educacion: 'Actividad de educación', traslado: 'Traslado asistencial' }
   const STATUS = { borrador: 'Borrador', cotizado: 'Cotizado', aprobado: 'Aprobado por el cliente', ejecutado: 'Ejecutado', cancelado: 'Cancelado' }
   const AGRUPACIONES = ['Socorrismo', 'Damas Grises', 'Juventud']
   const VEHICLE_TYPES = { TAB: 'Ambulancia TAB', TAM: 'Ambulancia TAM', otro: 'Otro vehículo' }
@@ -50,7 +50,7 @@ module.exports = (app, deps) => {
 
   const validate = async (req, b) => {
     const e = []
-    if (!AREAS[b.area]) e.push('Elige si es un servicio de socorro, una actividad de educación o un traslado')
+    if (!AREAS[b.area]) e.push('Elige si es un servicio de gestión del riesgo, una actividad de educación o un traslado')
     if (!clean(b.name)) e.push('Escribe el nombre de la actividad')
     const startsAt = isoOrNull(b.startsAt); const endsAt = isoOrNull(b.endsAt)
     if (startsAt === undefined || endsAt === undefined) e.push('Fecha u hora inválida')
@@ -61,7 +61,8 @@ module.exports = (app, deps) => {
     const personnel = (Array.isArray(b.personnel) ? b.personnel : []).map((x) => ({ role: clean(x.role) || 'Voluntario', agrupacion: AGRUPACIONES.includes(x.agrupacion) ? x.agrupacion : null, quantity: Math.max(0, Math.round(num(x.quantity))) })).filter((x) => x.quantity > 0)
     const vehicles = (Array.isArray(b.vehicles) ? b.vehicles : []).map((x) => ({ type: VEHICLE_TYPES[x.type] ? x.type : 'otro', quantity: Math.max(0, Math.round(num(x.quantity))), notes: clean(x.notes) })).filter((x) => x.quantity > 0)
     const elements = (Array.isArray(b.elements) ? b.elements : []).map((x) => ({ productId: Number(x.productId) || null, kitId: Number(x.kitId) || null, name: clean(x.name), quantity: Math.max(0, num(x.quantity)) })).filter((x) => x.name && x.quantity > 0)
-    const priceItems = (Array.isArray(b.priceItems) ? b.priceItems : []).map((x) => ({ concept: clean(x.concept), quantity: Math.max(0, num(x.quantity, 1)), unitPrice: Math.max(0, num(x.unitPrice)) })).filter((x) => x.concept)
+    const UNIT_KEYS = ['servicio', 'hora', 'voluntario', 'persona', 'dia', 'jornada', 'km', 'unidad']
+    const priceItems = (Array.isArray(b.priceItems) ? b.priceItems : []).map((x) => ({ concept: clean(x.concept), quantity: Math.max(0, num(x.quantity, 1)), unit: UNIT_KEYS.includes(x.unit) ? x.unit : 'servicio', unitPrice: Math.max(0, num(x.unitPrice)) })).filter((x) => x.concept)
     const coordinatorId = Number(b.coordinatorId) || null
     if (coordinatorId) {
       const { data: c } = await supabase.from('volunteers').select('id, active').eq('id', coordinatorId).maybeSingle()

@@ -1,3 +1,4 @@
+const pl = (n, singular, plural) => `${n} ${Math.abs(Number(n)) === 1 ? singular : plural}` // cantidad en singular o plural
 // =====================================================================
 // Módulo Gestión de Socorro y Operaciones
 // Personas (voluntarios), inventario con stock, eventos con personal,
@@ -251,12 +252,20 @@ module.exports = (app, deps) => {
 
   // ================================================================ Eventos
   const EVENT_SELECT = `*, site:sites(id, name, municipality), coordinator:volunteers!gso_events_coordinator_id_fkey(*),
-    gso_event_personnel(id, created_at, user_id, counts_hours, role_label, volunteers(*, site:sites(name)), usr:users!gso_event_personnel_user_id_fkey(id, name, last_name, identification, role, remunerado, site:sites(name))),
+    gso_event_personnel(id, created_at, user_id, counts_hours, role_label, can_care, volunteers(*, site:sites(name)), usr:users!gso_event_personnel_user_id_fkey(id, name, last_name, identification, role, remunerado, site:sites(name))),
     gso_event_materials(id, quantity, returned, state, observation, created_at, inventory_items(*, warehouse:warehouses(name, kind)), gso_event_material_units(id, unit_label, state, observation)),
     gso_event_supplies(id, quantity, observation, created_at, inventory_items(*, warehouse:warehouses(name, kind)), users(name, last_name))`
 
   const isCoordinator = (event, user) => event.coordinator?.document === user.identification
   const canManage = (event, user) => user.role === 'administrador' || isCoordinator(event, user)
+  // IIPS-040 · Atención: además del coordinador, el personal de salud que el coordinador o el administrador autorice
+  // (auxiliar de enfermería, médico, APH…) registra insumos y notas de enfermería desde su propio usuario.
+  const isPersonnelOf = (p, user) => (p.user_id && p.user_id === user.id) || (p.volunteers?.document && p.volunteers.document === user.identification)
+  const canCare = (event, user) => canManage(event, user) || (event.gso_event_personnel || []).some((p) => p.can_care && isPersonnelOf(p, user))
+  const requireCare = (event, user) => {
+    if (!canCare(event, user)) throw httpError(403, 'Solo el coordinador o el personal autorizado para la atención puede registrar insumos')
+    if (event.status !== 'en_curso' && user.role !== 'administrador') throw httpError(400, 'El evento ya finalizó')
+  }
 
   const eventDTO = (e, user) => ({
     id: e.id, code: e.code, name: e.name, place: e.place, area: e.area, status: e.status, siteId: e.site_id, siteName: e.site?.name, municipality: e.site?.municipality,
@@ -264,9 +273,9 @@ module.exports = (app, deps) => {
     generalObservation: e.general_observation,
     coordinator: volunteerDTO(e.coordinator),
     personnel: (e.gso_event_personnel || []).sort((a, b) => a.id - b.id).map((p) => (p.volunteers
-      ? { ...volunteerDTO(p.volunteers), id: p.id, personId: p.volunteers.id, userId: null, countsHours: p.counts_hours, roleLabel: p.role_label }
+      ? { ...volunteerDTO(p.volunteers), id: p.id, personId: p.volunteers.id, userId: null, countsHours: p.counts_hours, roleLabel: p.role_label, canCare: Boolean(p.can_care) }
       : { id: p.id, personId: null, userId: p.usr.id, fullName: `${p.usr.name} ${p.usr.last_name}`, document: p.usr.identification, carnet: null, bloodType: null,
-          agrupacion: p.role_label || ROLE_NAMES[p.usr.role], siteName: p.usr.site?.name ?? null, countsHours: p.counts_hours, roleLabel: p.role_label || ROLE_NAMES[p.usr.role], remunerado: p.usr.remunerado })),
+          agrupacion: p.role_label || ROLE_NAMES[p.usr.role], siteName: p.usr.site?.name ?? null, countsHours: p.counts_hours, roleLabel: p.role_label || ROLE_NAMES[p.usr.role], remunerado: p.usr.remunerado, canCare: Boolean(p.can_care) })),
     materials: (e.gso_event_materials || []).sort((a, b) => a.id - b.id).map((m) => ({
       id: m.id, quantity: Number(m.quantity), returned: m.returned == null ? null : Number(m.returned), state: m.state,
       observation: m.observation, item: itemDTO(m.inventory_items),
@@ -280,6 +289,7 @@ module.exports = (app, deps) => {
     permissions: user ? {
       manage: canManage(e, user) && (e.status === 'en_curso' || user.role === 'administrador'),
       isCoordinator: isCoordinator(e, user),
+      care: canCare(e, user) && (e.status === 'en_curso' || user.role === 'administrador'),
       addPersonnel: e.status === 'en_curso',
       delete: user.role === 'administrador' || (isCoordinator(e, user) && e.status === 'en_curso')
     } : undefined
@@ -289,7 +299,7 @@ module.exports = (app, deps) => {
   const loadEventFor = async (req) => {
     const e = await loadEvent(req.params.id)
     if (!canAccessSite(req, e.site_id)) throw httpError(404, 'Evento no encontrado')
-    if (!areasOf(req.user).includes(e.area)) throw httpError(403, `No tienes habilitado el módulo de ${e.area === 'educacion' ? 'Educación' : 'Socorro'}`)
+    if (!areasOf(req.user).includes(e.area)) throw httpError(403, `No tienes habilitado el módulo de ${e.area === 'educacion' ? 'Educación' : 'Gestión del riesgo'}`)
     return e
   }
   const loadEvent = async (id) => {
@@ -481,6 +491,16 @@ module.exports = (app, deps) => {
     }))
   }))
 
+  // Autorizar a una persona del evento para registrar insumos y notas de enfermería.
+  app.put('/socorro/eventos/:id/personal/:pid/atencion', auth(EVENTS), hx(async (req, res) => {
+    const event = await loadEventFor(req)
+    requireManage(event, req.user)
+    const row = event.gso_event_personnel.find((p) => p.id === Number(req.params.pid))
+    if (!row) return fail(res, 'Registro no encontrado', 404)
+    const { error } = await supabase.from('gso_event_personnel').update({ can_care: Boolean(req.body?.canCare) }).eq('id', row.id)
+    if (error) throw error
+    res.send(eventDTO(await loadEvent(event.id), req.user))
+  }))
   app.delete('/socorro/eventos/:id/personal/:pid', auth(EVENTS), hx(async (req, res) => {
     const event = await loadEventFor(req)
     requireManage(event, req.user)
@@ -548,7 +568,7 @@ module.exports = (app, deps) => {
   // ---------- Insumos consumidos (descuentan stock de inmediato) ----------
   app.post('/socorro/eventos/:id/insumos', auth(EVENTS), hx(async (req, res) => {
     const event = await loadEventFor(req)
-    requireManage(event, req.user); requireOpen(event)
+    requireCare(event, req.user); requireOpen(event)
     const b = req.body || {}
     const q = num(b.quantity)
     if (!Number(b.itemId)) return fail(res, 'Selecciona un insumo', 400)
@@ -565,7 +585,7 @@ module.exports = (app, deps) => {
 
   app.delete('/socorro/eventos/:id/insumos/:sid', auth(EVENTS), hx(async (req, res) => {
     const event = await loadEventFor(req)
-    requireManage(event, req.user); requireOpen(event)
+    requireCare(event, req.user); requireOpen(event)
     const row = event.gso_event_supplies.find((s) => s.id === Number(req.params.sid))
     if (!row) return fail(res, 'Registro no encontrado', 404)
     await moveStock(row.inventory_items.id, Number(row.quantity), 'reverso', event.id, req.user.id, `Anulación de consumo en ${event.code}`)
@@ -878,7 +898,7 @@ module.exports = (app, deps) => {
         if (error) throw error
         return data.map((e) => {
           const hours = (Date.now() - new Date(e.started_at).getTime()) / 3600000
-          return { id: `${e.id}:${hours > 24 ? 'largo' : 'curso'}`, level: hours > 24 ? 'warn' : 'info', title: `${e.code} · ${e.name}`, message: hours > 24 ? `Sigue en curso desde hace ${Math.floor(hours / 24)} día(s): finalízalo si ya terminó` : `En curso en ${e.place}`, link: `${route}/${e.id}` }
+          return { id: `${e.id}:${hours > 24 ? 'largo' : 'curso'}`, level: hours > 24 ? 'warn' : 'info', title: `${e.code} · ${e.name}`, message: hours > 24 ? `Sigue en curso desde hace ${pl(Math.floor(hours / 24), 'día', 'días')}: finalízalo si ya terminó` : `En curso en ${e.place}`, link: `${route}/${e.id}` }
         })
       }
     })

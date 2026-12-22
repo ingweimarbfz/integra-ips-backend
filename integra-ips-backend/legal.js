@@ -1,3 +1,4 @@
+const pl = (n, singular, plural) => `${n} ${Math.abs(Number(n)) === 1 ? singular : plural}` // cantidad en singular o plural
 // =====================================================================
 // Documentos legales de Integra IPS (normativa colombiana):
 //  · Contrato de prestación del servicio (dinámico según el plan contratado)
@@ -40,7 +41,7 @@ const contrato = ({ org, plan, provider, features }) => {
       { title: 'Objeto', paragraphs: [`EL PROVEEDOR concede a EL CLIENTE el derecho de uso, no exclusivo e intransferible, de la plataforma ${BRAND} en modalidad de software como servicio (SaaS), a través de internet, durante la vigencia del contrato y de acuerdo con el plan contratado. El servicio no incluye la venta del software ni la cesión de derechos de propiedad intelectual.`] },
       {
         title: 'Plan contratado y funcionalidades',
-        paragraphs: [`EL CLIENTE contrata el plan ${v(plan?.name)}${plan?.audience === 'esal' ? ' (plan exclusivo para entidades sin ánimo de lucro; EL CLIENTE declara tener esa naturaleza jurídica y se obliga a acreditarla con su certificado de existencia y representación)' : ''}, con los siguientes límites: ${plan?.max_sites ? `${plan.max_sites} sede(s)` : 'sedes ilimitadas'}, ${plan?.max_users ? `${plan.max_users} usuarios` : 'usuarios ilimitados'}${plan?.storage_gb ? ` y ${plan.storage_gb} GB de almacenamiento de archivos` : ''}. Incluye las siguientes funcionalidades:`],
+        paragraphs: [`EL CLIENTE contrata el plan ${v(plan?.name)}${plan?.audience === 'esal' ? ' (plan exclusivo para entidades sin ánimo de lucro; EL CLIENTE declara tener esa naturaleza jurídica y se obliga a acreditarla con su certificado de existencia y representación)' : ''}, con los siguientes límites: ${plan?.max_sites ? `${pl(plan.max_sites, 'sede', 'sedes')}` : 'sedes ilimitadas'}, ${plan?.max_users ? `${plan.max_users} usuarios` : 'usuarios ilimitados'}${plan?.storage_gb ? ` y ${plan.storage_gb} GB de almacenamiento de archivos` : ''}. Incluye las siguientes funcionalidades:`],
         items: included.map((f) => f.label)
       },
       {
