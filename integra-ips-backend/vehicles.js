@@ -213,6 +213,33 @@ module.exports = (app, deps) => {
   }))
 
   // Servicios existentes para asociar al reporte: solo los eventos de Socorro que están en curso.
+  // IIPS-040 · Servicios a los que asignaron al conductor y aún no tienen su salida registrada (y sus traslados abiertos).
+  const myServices = async (user) => {
+    // El conductor puede estar en el evento como usuario o como su registro de voluntario (mismo documento).
+    const { data: vols } = user.identification ? await supabase.from('volunteers').select('id').eq('document', String(user.identification)) : { data: [] }
+    const volIds = (vols || []).map((v) => v.id)
+    const who = volIds.length ? `user_id.eq.${user.id},volunteer_id.in.(${volIds.join(',')})` : `user_id.eq.${user.id}`
+    const [{ data: pers }, { data: trips }] = await Promise.all([
+      supabase.from('gso_event_personnel').select('event:gso_events!inner(id, code, name, place, status, started_at, site_id)').or(who).eq('gso_events.status', 'en_curso'),
+      supabase.from('vehicle_trips').select('id, code, event_id, status, activity, started_at, vehicles(movil)').eq('driver_id', user.id).or('status.eq.abierto,event_id.not.is.null').order('started_at', { ascending: false }).limit(50)
+    ])
+    const withTrip = new Set((trips || []).filter((t) => t.event_id).map((t) => t.event_id))
+    const services = (pers || []).map((p) => p.event).filter((e) => e && !withTrip.has(e.id))
+      .map((e) => ({ eventId: e.id, code: e.code, name: e.name, place: e.place, startedAt: e.started_at }))
+    const open = (trips || []).filter((t) => t.status === 'abierto').map((t) => ({ id: t.id, code: t.code, activity: t.activity, movil: t.vehicles?.movil, startedAt: t.started_at }))
+    return { services, open }
+  }
+  app.get('/vehiculos/mis-servicios', auth(TRIP_ROLES), hx(async (req, res) => res.send(await myServices(req.user))))
+  alerts.register({
+    key: 'conductor_servicios', module: 'flota', route: '/socorro/vehiculos/reportes', roles: ['conductor'],
+    run: async (req) => {
+      const { services, open } = await myServices(req.user)
+      return [
+        ...services.map((s) => ({ id: `srv${s.eventId}`, level: 'warn', title: `Tienes asignado el servicio ${s.code}`, message: `${s.name}${s.place ? ` · ${s.place}` : ''}: registra la salida del vehículo`, link: `/socorro/vehiculos/reportes?evento=${s.eventId}`, date: s.startedAt?.slice(0, 10) })),
+        ...open.map((t) => ({ id: `trip${t.id}`, level: 'info', title: `${t.code} · Móvil ${t.movil}`, message: `Actividad abierta: ${t.activity}. Ciérrala con el km de llegada al terminar`, link: `/socorro/vehiculos/reportes/${t.id}`, date: t.startedAt?.slice(0, 10) }))
+      ]
+    }
+  })
   app.get('/vehiculos/actividades', auth(TRIP_ROLES), hx(async (req, res) => {
     // Servicios en curso de la sede del vehículo (?vehiculoSede=) o de la sede del usuario.
     const { data, error } = await applyScope(supabase.from('gso_events').select('id, code, name, place, status, started_at'), Number(req.query.vehiculoSede) || scopeSite(req))
