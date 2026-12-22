@@ -289,7 +289,7 @@ module.exports = (app, deps) => {
   const loadEventFor = async (req) => {
     const e = await loadEvent(req.params.id)
     if (!canAccessSite(req, e.site_id)) throw httpError(404, 'Evento no encontrado')
-    if (!areasOf(req.user).includes(e.area)) throw httpError(403, `No tienes habilitado el módulo de ${e.area === 'educacion' ? 'Educación' : 'Socorro'}`)
+    if (!areasOf(req.user).includes(e.area)) throw httpError(403, `No tienes habilitado el módulo de ${e.area === 'educacion' ? 'Educación' : 'Gestión del riesgo'}`)
     return e
   }
   const loadEvent = async (id) => {

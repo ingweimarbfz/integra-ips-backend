@@ -68,7 +68,7 @@ module.exports = (app, deps) => {
     startedAt: t.started_at, endedAt: t.ended_at, recordedAt: t.created_at, kmOut: Number(t.km_out), kmIn: t.km_in == null ? null : Number(t.km_in),
     kmDiff: t.km_diff == null ? null : Number(t.km_diff), tachometerPhoto: t.tachometer_photo,
     fuelValue: t.fuel_value == null ? null : Number(t.fuel_value), fuelGallons: t.fuel_gallons == null ? null : Number(t.fuel_gallons),
-    fuelTicketPhoto: t.fuel_ticket_photo, observation: t.observation,
+    fuelTicketPhoto: t.fuel_ticket_photo, observation: t.observation, areaProject: t.area_project ?? null,
     transfer: transferDTO(Array.isArray(t.vehicle_transfers) ? t.vehicle_transfers[0] : t.vehicle_transfers)
   })
   const transferDTO = (x) => x && ({
@@ -181,11 +181,19 @@ module.exports = (app, deps) => {
 
   app.get('/vehiculos/buscar', auth(FLEET_VIEW), hx(async (req, res) => {
     const v = clean(req.query.movil)?.replace(/^m[oó]vil\s*/i, '')
-    if (!v) return fail(res, 'Ingresa el número de móvil', 400)
+    if (!v) return fail(res, 'Ingresa el número de móvil o la placa', 400)
     // Se busca en todas las sedes: un conductor visitante puede tomar un vehículo de otra sede.
+    // IIPS-040 · Por móvil o por placa (sin importar guiones, espacios ni mayúsculas; también una placa parcial si es única).
     const fleet = await loadFleet(null)
-    const found = fleet.find((x) => x.movil.toLowerCase() === v.toLowerCase() || x.plate.toLowerCase() === v.toLowerCase().replace(/\s+/g, ''))
-    if (!found) return fail(res, `No hay un vehículo con el móvil ${v}`, 404)
+    const norm = (s) => String(s || '').toUpperCase().replace(/[^0-9A-Z]/g, '')
+    const q = norm(v)
+    let found = fleet.find((x) => norm(x.movil) === q || norm(x.plate) === q)
+    if (!found && q.length >= 3) {
+      const partial = fleet.filter((x) => norm(x.plate).includes(q))
+      if (partial.length === 1) found = partial[0]
+      else if (partial.length > 1) return fail(res, `Varias placas coinciden con ${v}: ${partial.slice(0, 6).map((x) => `${x.plate} (móvil ${x.movil})`).join(', ')}. Escribe la placa completa.`, 409)
+    }
+    if (!found) return fail(res, `No hay un vehículo con el móvil o la placa ${v}`, 404)
     if (!['administrador', 'conductor'].includes(req.user.role) && !canAccessSite(req, found.siteId)) return fail(res, `No hay un vehículo con el móvil ${v} en tu sede`, 404)
     res.send({ ...found, visitor: req.user.role !== 'administrador' && found.siteId !== req.user.site_id, blockers: await tripBlockers(found.id) })
   }))
@@ -522,7 +530,7 @@ module.exports = (app, deps) => {
     const start = V.manualTime(b.startedAt, { label: 'La fecha y hora de salida' })
     if (start.error) return fail(res, start.error, 400)
     const { data, error } = await supabase.from('vehicle_trips').insert({
-      vehicle_id: v.id, driver_id: driverId, event_id: eventId, activity, km_out: Number(v.current_km), observation: clean(b.observation), created_by: req.user.id, site_id: v.site_id,
+      vehicle_id: v.id, driver_id: driverId, event_id: eventId, activity, km_out: Number(v.current_km), observation: clean(b.observation), area_project: clean(b.areaProject)?.slice(0, 120) ?? null, created_by: req.user.id, site_id: v.site_id,
       started_at: start.iso
     }).select('id').single()
     if (error) {
@@ -789,9 +797,14 @@ module.exports = (app, deps) => {
   const ambulanceStock = async (vehicleId) => {
     const { data: w } = await supabase.from('warehouses').select('id, name').eq('vehicle_id', vehicleId).eq('active', true).maybeSingle()
     if (!w) return { warehouse: null, lines: [] }
-    const { data, error } = await supabase.from('inventory_items').select('id, code, name, unit, lot, expiry_date, stock, category').eq('warehouse_id', w.id).gt('stock', 0).order('name')
+    const [{ data, error }, { data: cont }] = await Promise.all([
+      supabase.from('inventory_items').select('id, product_id, code, name, unit, lot, expiry_date, stock, category').eq('warehouse_id', w.id).gt('stock', 0).order('name'),
+      supabase.from('kit_contents').select('product_id, compartment').eq('warehouse_id', w.id)
+    ])
     if (error) throw error
-    return { warehouse: { id: w.id, name: w.name }, lines: data.map((l) => ({ id: l.id, code: l.code, name: l.name, unit: l.unit, lot: l.lot, expiryDate: l.expiry_date, stock: Number(l.stock), category: l.category, expired: Boolean(l.expiry_date && l.expiry_date < todayBogota()) })) }
+    // IIPS-040 · Cada insumo con el compartimiento de la ambulancia donde va (según su dotación).
+    const compOf = (pid) => (cont || []).find((c) => c.product_id === pid)?.compartment || 'Fuera de la dotación'
+    return { warehouse: { id: w.id, name: w.name }, lines: data.map((l) => ({ id: l.id, code: l.code, name: l.name, unit: l.unit, lot: l.lot, expiryDate: l.expiry_date, stock: Number(l.stock), category: l.category, compartment: compOf(l.product_id), expired: Boolean(l.expiry_date && l.expiry_date < todayBogota()) })) }
   }
   app.get('/vehiculos-reportes/:id/dotacion', auth(TRIP_ROLES), hx(async (req, res) => {
     const t = await loadTrip(req.params.id)

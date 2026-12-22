@@ -1429,6 +1429,8 @@ legal = require('./legal')(app, { supabase, auth, h, fail, clean, ADMIN, platfor
 require('./search')(app, { supabase, auth, h, fail, clean, userModules, ...SCOPE })
 // IIPS-023 · Directores de área (firman los reportes de su área).
 const directors = require('./directors')(app, { supabase, auth, h, fail, ADMIN })
+// IIPS-040 · Notas de enfermería (traslado asistencial y eventos/emergencias)
+require('./nursing')(app, { supabase, auth, h, fail, clean, todayBogota, directors: () => directors, ...SCOPE })
 require('./signatures')(app, { supabase, auth, h, fail, clean, ADMIN, uploadImage, removeStoredFile, canAccessSite, directors })
 require('./vehicles')(app, { planned, notify: (...a) => notifier.notify(...a), notifyMsg: () => notifier.messages, notifier: () => notifier, supabase, auth, h, fail, clean, ADMIN, STAFF, ISO_DATE, TZ, TZ_OFFSET, todayBogota, uploadImage, removeStoredFile, ...SCOPE })
 

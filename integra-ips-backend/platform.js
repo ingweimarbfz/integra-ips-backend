@@ -24,7 +24,7 @@ const ensure = async (orgId) => {
 
 const register = (app, deps) => {
   const { supabase, h, fail, clean, JWT_SECRET, ISO_DATE, MODULE_KEYS } = deps
-  const GROUPS = { ips: 'Servicios de IPS', estandares: 'Estándares transversales', operaciones: 'Operaciones', voluntariado: 'Socorro y voluntariado', educacion: 'Educación (institución ETDH)', general: 'Generales' }
+  const GROUPS = { ips: 'Servicios de IPS', estandares: 'Estándares transversales', operaciones: 'Operaciones', voluntariado: 'Gestión del riesgo y voluntariado', educacion: 'Educación (institución ETDH)', general: 'Generales' }
   const httpError = (status, message) => Object.assign(new Error(message), { status })
   const hx = (fn) => h(async (req, res) => { try { await fn(req, res) } catch (e) { if (e.status) return fail(res, e.message, e.status); throw e } })
   const annual = (p) => Math.round((Number(p.price_month) * 12 * (1 - Number(p.annual_discount) / 100)) / 100) * 100

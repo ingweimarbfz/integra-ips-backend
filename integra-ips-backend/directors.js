@@ -11,7 +11,7 @@
 const tenant = require('./tenant')
 
 const AREAS = {
-  socorro_operaciones: { label: 'Director de Socorro y Operaciones', short: 'Socorro y Operaciones' },
+  socorro_operaciones: { label: 'Director de Gestión del riesgo y Operaciones', short: 'Gestión del riesgo y Operaciones' },
   talento_humano: { label: 'Director de Talento Humano', short: 'Talento Humano' },
   ips: { label: 'Director de IPS', short: 'IPS' },
   educacion: { label: 'Director de Educación', short: 'Educación' }

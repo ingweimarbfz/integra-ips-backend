@@ -321,6 +321,11 @@ module.exports = (app, deps) => {
         dotation, outside, lines: mine, extraLines: outside.length,
         expired: mine.filter((l) => l.expired).length, expiringSoon: mine.filter((l) => l.expiringSoon).length,
         complete: dotation.length > 0 && dotation.every((d) => d.missing === 0),
+        // IIPS-040 · Pendientes: lo que falta y los lotes vencidos, cada uno con su compartimiento.
+        pending: {
+          missing: dotation.filter((d) => d.missing > 0).map((d) => ({ productId: d.productId, name: d.product.name, code: d.product.code, compartment: d.compartment, quantity: d.quantity, stock: d.stock, missing: d.missing })),
+          expired: mine.filter((l) => l.expired).map((l) => ({ itemId: l.id, productId: l.product.id, name: l.product.name, code: l.product.code, lot: l.lot, expiryDate: l.expiryDate, stock: l.stock, compartment: dotation.find((d) => d.productId === l.product.id)?.compartment || 'Fuera de la dotación' }))
+        },
         missingItems: dotation.filter((d) => d.missing > 0).length
       }
     })
@@ -355,7 +360,8 @@ module.exports = (app, deps) => {
     if (!from || !from.active) return fail(res, 'Elige la bodega de donde sale la reposición', 400)
     if (!from.is_general && from.site_id !== w.site_id) return fail(res, 'La bodega de origen debe ser la general o una de la misma sede', 400)
     const kit = (await loadKits(w.site_id, { includeInactive: true })).find((k) => k.id === w.id)
-    const missing = kit.dotation.filter((d) => d.missing > 0)
+    const only = Array.isArray(req.body?.productIds) && req.body.productIds.length ? req.body.productIds.map(Number) : null
+    const missing = kit.dotation.filter((d) => d.missing > 0 && (!only || only.includes(d.productId)))
     if (!missing.length) return res.send({ moved: [], short: [], kit })
     const { data: src, error } = await supabase.from('inventory_items').select('id, product_id, stock, lot, expiry_date, name').eq('warehouse_id', from.id).in('product_id', missing.map((m) => m.productId)).gt('stock', 0).order('expiry_date', { ascending: true, nullsFirst: false })
     if (error) throw error
@@ -374,6 +380,20 @@ module.exports = (app, deps) => {
     }
     await supabase.from('inventory_movements').update({ destination: `${w.kind}:${w.id}` }).eq('transfer_ref', ref)
     res.send({ ref, moved, short, kit: (await loadKits(w.site_id, { includeInactive: true })).find((k) => k.id === w.id) })
+  }))
+  // IIPS-040 · Dar de baja los lotes vencidos del kit (todos o los elegidos). Luego se reponen con «Reponer».
+  app.post('/inventario/kits/:id/baja-vencidos', auth(ADMIN), hx(async (req, res) => {
+    const w = await kitById(req.params.id)
+    const kit = (await loadKits(w.site_id, { includeInactive: true })).find((k) => k.id === w.id)
+    const ids = Array.isArray(req.body?.itemIds) && req.body.itemIds.length ? req.body.itemIds.map(Number) : null
+    const list = kit.pending.expired.filter((l) => !ids || ids.includes(l.itemId))
+    if (!list.length) return fail(res, 'No hay lotes vencidos para dar de baja', 400)
+    const reason = clean(req.body?.reason) || `Vencido · ${w.name}`
+    for (const l of list) {
+      const { error } = await supabase.rpc('inv_move', { p_item: l.itemId, p_delta: -l.stock, p_type: 'baja', p_user: req.user.id, p_note: `${reason} (lote ${l.lot || 's/n'}, venció ${l.expiryDate})`, p_destination: null, p_event: null })
+      if (error) throw rpcError(error)
+    }
+    res.send({ removed: list.map((l) => ({ name: l.name, lot: l.lot, quantity: l.stock })), kit: (await loadKits(w.site_id, { includeInactive: true })).find((k) => k.id === w.id) })
   }))
   // Desarmar: devuelve todo su contenido a una bodega de la sede (o a la general) y lo desactiva. El inventario no se pierde.
   app.post('/inventario/kits/:id/desarmar', auth(ADMIN), hx(async (req, res) => {
