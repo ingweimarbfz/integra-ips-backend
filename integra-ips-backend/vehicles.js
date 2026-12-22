@@ -609,6 +609,13 @@ module.exports = (app, deps) => {
     else deps.notify?.('vehicular', deps.notifyMsg().viaje(closedTrip, 'cerrada'), t.site_id)
   }))
 
+  // IIPS-040 · Área o proyecto de una salida ya registrada (conductor del reporte o administrador).
+  app.put('/vehiculos-reportes/:id/area', auth(TRIP_ROLES), hx(async (req, res) => {
+    const t = await loadTrip(req.params.id)
+    if (req.user.role !== 'administrador' && t.driver_id !== req.user.id) return fail(res, 'Solo el conductor del reporte o el administrador cambia el área o proyecto', 403)
+    await supabase.from('vehicle_trips').update({ area_project: clean(req.body?.areaProject)?.slice(0, 120) ?? null, updated_at: new Date().toISOString() }).eq('id', t.id)
+    res.send(tripDTO(await loadTrip(t.id)))
+  }))
   app.put('/vehiculos-reportes/:id', auth(TRIP_ROLES), hx(async (req, res) => {
     const t = await loadTrip(req.params.id)
     if (!canSeeTrip(t, req.user)) return fail(res, 'No tienes acceso a este reporte', 403)
