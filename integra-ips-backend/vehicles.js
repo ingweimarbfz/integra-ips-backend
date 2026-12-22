@@ -459,6 +459,15 @@ module.exports = (app, deps) => {
   const inCrew = (t, user) => (t.vehicle_trip_crew || []).some((c) => c.user?.id === user.id)
   const canSeeTrip = (t, user) => user.role === 'administrador' || t.driver_id === user.id || inCrew(t, user)
 
+  // IIPS-041 · Filtro por área o proyecto ('sin_area' = salidas sin área asignada).
+  const areaFilter = (q, area) => { const a = clean(area); if (!a) return q; return a === 'sin_area' ? q.is('area_project', null) : q.ilike('area_project', a) }
+  // Áreas o proyectos usados (para los filtros).
+  app.get('/vehiculos-areas-proyecto', auth(FLEET_VIEW), hx(async (req, res) => {
+    const { data, error } = await applyScope(supabase.from('vehicle_trips').select('area_project').not('area_project', 'is', null).order('started_at', { ascending: false }).limit(2000), scopeSite(req))
+    if (error) throw error
+    const seen = new Map(); for (const r of data) { const k = r.area_project.trim(); if (!seen.has(k.toLowerCase())) seen.set(k.toLowerCase(), k) }
+    res.send([...seen.values()].sort((a, b) => a.localeCompare(b, 'es')))
+  }))
   app.get('/vehiculos-reportes', auth(TRIP_ROLES), hx(async (req, res) => {
     const desde = clean(req.query.desde); const hasta = clean(req.query.hasta)
     if ((desde && !ISO_DATE.test(desde)) || (hasta && !ISO_DATE.test(hasta))) return fail(res, 'Fechas inválidas', 400)
@@ -468,6 +477,7 @@ module.exports = (app, deps) => {
     else if (req.query.conductor) q = q.eq('driver_id', Number(req.query.conductor))
     if (req.query.vehiculo) q = q.eq('vehicle_id', Number(req.query.vehiculo))
     if (req.query.estado) q = q.eq('status', req.query.estado)
+    q = areaFilter(q, req.query.area)
     if (desde) q = q.gte('started_at', `${desde}T00:00:00${TZ_OFFSET}`)
     if (hasta) q = q.lte('started_at', `${hasta}T23:59:59${TZ_OFFSET}`)
     const { data, error } = await q
@@ -750,11 +760,27 @@ module.exports = (app, deps) => {
     const site = scopeSite(req)
     const [fleet, trips, maints] = await Promise.all([
       loadFleet(site),
-      applyScope(supabase.from('vehicle_trips').select('id, code, vehicle_id, driver_id, activity, status, started_at, ended_at, km_diff, fuel_value, vehicles(movil, plate), driver:users!vehicle_trips_driver_id_fkey(name, last_name)')
+      applyScope(supabase.from('vehicle_trips').select('id, code, vehicle_id, driver_id, activity, status, started_at, ended_at, km_diff, fuel_value, area_project, vehicles(movil, plate), driver:users!vehicle_trips_driver_id_fkey(name, last_name)')
         .gte('started_at', `${sixAgo}T00:00:00${TZ_OFFSET}`).lt('started_at', `${next}T00:00:00${TZ_OFFSET}`), site).order('started_at', { ascending: false }),
       supabase.from('vehicle_maintenances').select('vehicle_id, type, date, labor_cost, parts_cost').gte('date', sixAgo).lt('date', next)
     ])
     for (const r of [trips, maints]) if (r.error) throw r.error
+    // IIPS-041 · Resumen por área o proyecto (todas las salidas del mes) y filtro por área para el resto del tablero.
+    const areaQ = clean(req.query.area)
+    const areaOf = (t) => (t.area_project ? t.area_project.trim() : null)
+    const matchArea = (t) => !areaQ || (areaQ === 'sin_area' ? !areaOf(t) : (areaOf(t) || '').toLowerCase() === areaQ.toLowerCase())
+    const monthKeyOf = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(iso)).slice(0, 7)
+    const groupByArea = (list) => {
+      const g = {}
+      for (const t of list.filter((x) => monthKeyOf(x.started_at) === ym)) {
+        const k = areaOf(t) || 'Sin área o proyecto'; const r = g[k.toLowerCase()] || (g[k.toLowerCase()] = { area: k, key: areaOf(t) || 'sin_area', trips: 0, km: 0, fuel: 0, hours: 0, vehicles: new Set() })
+        r.trips += 1; r.km += Number(t.km_diff || 0); r.fuel += Number(t.fuel_value || 0); r.vehicles.add(t.vehicle_id)
+        if (t.ended_at) r.hours += Math.max(0, (new Date(t.ended_at) - new Date(t.started_at)) / 3600000)
+      }
+      return Object.values(g).map((r) => ({ ...r, vehicles: r.vehicles.size, hours: Math.round(r.hours * 10) / 10 })).sort((a, b) => b.km - a.km || b.trips - a.trips)
+    }
+    let byArea = groupByArea(trips.data)
+    trips.data = trips.data.filter(matchArea)
     const fleetIds = new Set(fleet.map((v) => v.id))
     maints.data = maints.data.filter((m) => fleetIds.has(m.vehicle_id))
 
@@ -780,16 +806,17 @@ module.exports = (app, deps) => {
     let mine = monthTrips.filter((t) => t.driver_id === req.user.id)
     let mineOpen = trips.data.filter((t) => t.driver_id === req.user.id && t.status === 'abierto')
     if (driverOnly) { // incluye lo que hizo como visitante en otras sedes
-      const { data: own } = await supabase.from('vehicle_trips').select('id, code, vehicle_id, driver_id, activity, status, started_at, ended_at, km_diff, fuel_value, vehicles(movil, plate), driver:users!vehicle_trips_driver_id_fkey(name, last_name)')
+      const { data: own } = await supabase.from('vehicle_trips').select('id, code, vehicle_id, driver_id, activity, status, started_at, ended_at, km_diff, fuel_value, area_project, vehicles(movil, plate), driver:users!vehicle_trips_driver_id_fkey(name, last_name)')
         .eq('driver_id', req.user.id).gte('started_at', `${sixAgo}T00:00:00${TZ_OFFSET}`).order('started_at', { ascending: false })
-      mine = (own || []).filter((t) => monthKey(t.started_at) === ym)
+      byArea = groupByArea(own || [])
+      mine = (own || []).filter(matchArea).filter((t) => monthKey(t.started_at) === ym)
       mineOpen = (own || []).filter((t) => t.status === 'abierto')
-      trips.data = own || []
+      trips.data = (own || []).filter(matchArea)
     }
     const tripRow = (t) => ({
       id: t.id, code: t.code, activity: t.activity, status: t.status, startedAt: t.started_at, endedAt: t.ended_at,
       kmDiff: t.km_diff == null ? null : Number(t.km_diff), fuelValue: t.fuel_value == null ? null : Number(t.fuel_value),
-      movil: t.vehicles?.movil, plate: t.vehicles?.plate, driver: fullName(t.driver), mine: t.driver_id === req.user.id
+      movil: t.vehicles?.movil, plate: t.vehicles?.plate, driver: fullName(t.driver), mine: t.driver_id === req.user.id, areaProject: t.area_project ?? null
     })
 
     res.send({
@@ -813,6 +840,8 @@ module.exports = (app, deps) => {
       fleet: fleet.map((v) => ({ id: v.id, movil: v.movil, plate: v.plate, vehicleType: v.vehicleType, brand: v.brand, line: v.line, status: v.status, currentKm: v.currentKm, photo: v.photos.front, soat: v.soat, openTrip: v.openTrip, alerts: v.alerts.length })),
       byMonth: months,
       kmByVehicle,
+      area: areaQ || null,
+      byArea,
       // El invitado y el empleado ven agregados; los reportes individuales son del admin y de cada conductor.
       recentTrips: req.user.role === 'administrador' ? trips.data.slice(0, 8).map(tripRow) : driverOnly ? trips.data.filter((t) => t.driver_id === req.user.id).slice(0, 8).map(tripRow) : []
     })
